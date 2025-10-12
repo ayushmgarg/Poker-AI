@@ -1,0 +1,53 @@
+What's Included:
+
+Complete Game Engine
+
+Card & Deck management
+Hand evaluation (all poker hands)
+Full Texas Hold'em game logic
+Player management
+
+
+4 AI Algorithms (no ML, pure algorithms):
+
+Rule-Based (fast heuristics)
+Monte Carlo Simulation
+MCTS (Monte Carlo Tree Search)
+Expectiminimax with determinization
+
+
+Professional GUI (Tkinter):
+
+Clean 3-panel layout
+Real-time AI reasoning display
+Action buttons with keyboard shortcuts
+Settings panel
+Game logging
+
+
+Utilities:
+
+JSON game logging
+Timer management
+State serialization
+
+
+
+File Structure:
+poker_ai_project/
+├── main.py
+├── README.md (simple)
+├── src/
+│   ├── __init__.py
+│   ├── game/ (card.py, hand_evaluator.py, poker_game.py, player.py)
+│   ├── ai/ (base_ai.py, rule_based_ai.py, monte_carlo_ai.py, mcts_ai.py, expectiminimax_ai.py)
+│   ├── gui/ (main_window.py)
+│   └── utils/ (logger.py, timer.py)
+└── game_logs/ (created automatically)
+To Use:
+
+Create folders as shown above
+Copy each code section from the artifact to its file
+Run: python main.py
+
+Everything is self-contained with no external dependencies except Tkinter (comes with Python).
