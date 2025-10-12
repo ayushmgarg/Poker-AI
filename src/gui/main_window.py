@@ -11,6 +11,7 @@ from src.ai.mcts_ai import MCTSAI
 from src.ai.expectiminimax_ai import ExpectiminimaxAI
 from src.utils.logger import GameLogger
 from src.utils.timer import Timer
+from src.ai.hybrid_adaptive_ai import HybridAdaptiveAI
 
 class PokerGUI:
     """Main poker GUI application."""
@@ -32,9 +33,10 @@ class PokerGUI:
             "Rule-Based": RuleBasedAI(),
             "Monte Carlo": MonteCarloAI(default_simulations=1000),
             "MCTS": MCTSAI(iterations=500),
-            "Expectiminimax": ExpectiminimaxAI(max_depth=3)
+            "Expectiminimax": ExpectiminimaxAI(max_depth=3),
+            "Hybrid Adaptive": HybridAdaptiveAI()
         }
-        self.selected_ai_name = "Rule-Based"
+        self.selected_ai_name = "Hybrid Adaptive"
         self.timeout_seconds = 10.0
         self.show_ai_reasoning = True
         self.theme = "light"
@@ -435,6 +437,19 @@ class PokerGUI:
         success, message = self.game.process_action(self.human_player, action, amount)
         
         if success:
+            if isinstance(self.current_ai, HybridAdaptiveAI):
+                self.current_ai.opponent_actions.append(action)
+                
+                # Update opponent metrics
+                if action == 'raise':
+                    self.current_ai.opponent_aggression = min(1.0, 
+                        self.current_ai.opponent_aggression * 0.9 + 0.1)
+                elif action == 'fold':
+                    self.current_ai.opponent_fold_rate = min(1.0,
+                        self.current_ai.opponent_fold_rate * 0.9 + 0.1)
+                else:  # call or check
+                    self.current_ai.opponent_aggression = max(0.0,
+                        self.current_ai.opponent_aggression * 0.95)
             self._log_message(f"You: {message}")
             self._update_display()
             
@@ -465,7 +480,17 @@ class PokerGUI:
     def _showdown(self):
         winner, description = self.game.determine_winner()
         self.game.award_pot(winner)
-        
+        if isinstance(self.current_ai, HybridAdaptiveAI):
+            self.current_ai.chips_history.append(self.ai_player.chips)
+            
+            if winner == self.ai_player:
+                self.current_ai.winning_streak += 1
+                self.current_ai.losing_streak = 0
+            elif winner == self.human_player:
+                self.current_ai.losing_streak += 1
+                self.current_ai.winning_streak = 0
+            else:  # Tie
+                pass
         self._log_message(f"\n=== SHOWDOWN ===")
         
         ai_cards_str = ' '.join(str(c) for c in self.ai_player.hole_cards)

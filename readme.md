@@ -88,6 +88,39 @@ Tree Structure:
 **Best for:** Game theory optimal play  
 **Speed:** ~2-5s per decision
 
+### 5. Hybrid Adaptive AI ⭐ (Custom Algorithm)
+Hybrid Multi-Strategy with Opponent Modeling
+
+**How it works:**
+Tracks opponent behavior patterns
+
+Aggression level (raise frequency)
+Fold tendency
+Action history
+
+
+Dynamically selects play style:
+
+AGGRESSIVE: Short stack or big stack dominance
+CONSERVATIVE: Against aggressive opponents
+EXPLOITATIVE: Against predictable opponents
+BALANCED: Default strategy
+
+
+Combines techniques:
+
+Monte Carlo simulation (quick estimates)
+Rule-based decision making
+Psychological pressure tactics
+Adaptive thresholds
+
+
+Implements "mood system":
+
+Confidence level affects bluffing
+Tilt factor after losing streaks
+Winning momentum increases aggression
+
 ## Installation
 
 ### Prerequisites
