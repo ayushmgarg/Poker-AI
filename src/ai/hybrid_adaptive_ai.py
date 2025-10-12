@@ -50,11 +50,24 @@ class HybridAdaptiveAI(BasePokerAI):
         self.last_action = None
         self.consecutive_raises = 0
         self.bluff_success_rate = 0.5
+        self.total_bluffs = 0
+        self.successful_bluffs = 0
         
         # Performance tracking
         self.chips_history = [1000]  # Track chip changes
         self.winning_streak = 0
         self.losing_streak = 0
+        
+        # Style performance tracking
+        self.style_performance = {
+            'aggressive': {'wins': 0, 'losses': 0, 'hands': 0},
+            'conservative': {'wins': 0, 'losses': 0, 'hands': 0},
+            'balanced': {'wins': 0, 'losses': 0, 'hands': 0},
+            'exploitative': {'wins': 0, 'losses': 0, 'hands': 0}
+        }
+        
+        # Hand history for analysis
+        self.hand_history = []
     
     def decide(self, game_state: Dict, timeout_seconds: float = 10.0) -> Dict[str, Any]:
         start_time = time.time()
@@ -135,13 +148,6 @@ class HybridAdaptiveAI(BasePokerAI):
         
         return decision
     
-    def update_bluff_tracking(self, bluff_succeeded: bool):
-        """Track bluff success rate."""
-        if bluff_succeeded:
-            self.bluff_success_rate = self.bluff_success_rate * 0.8 + 0.2
-        else:
-            self.bluff_success_rate = self.bluff_success_rate * 0.8
-
     def _adapt_play_style(self, player: Dict, opponent: Dict, current_round: str):
         """Dynamically adjust play style based on situation."""
         my_chips = player['chips']
@@ -453,6 +459,37 @@ class HybridAdaptiveAI(BasePokerAI):
                 'meta': {},
                 'reasoning': f'Folding: Unprofitable call (edge: {equity_edge:+.1%})'
             }
+        
+    def update_bluff_tracking(self, bluff_succeeded: bool):
+        """Track bluff success rate."""
+        if bluff_succeeded:
+            self.successful_bluffs += 1
+            self.bluff_success_rate = min(0.9, self.bluff_success_rate * 0.8 + 0.2)
+        else:
+            self.bluff_success_rate = max(0.1, self.bluff_success_rate * 0.8)
+    
+    def update_style_performance(self, won: bool):
+        """Update performance stats for current style."""
+        style = self.current_style
+        if won:
+            self.style_performance[style]['wins'] += 1
+        else:
+            self.style_performance[style]['losses'] += 1
+    
+    def get_best_performing_style(self) -> str:
+        """Return the style with best win rate."""
+        best_style = 'balanced'
+        best_rate = 0.0
+        
+        for style, stats in self.style_performance.items():
+            total = stats['wins'] + stats['losses']
+            if total >= 3:  # Need at least 3 hands
+                win_rate = stats['wins'] / total
+                if win_rate > best_rate:
+                    best_rate = win_rate
+                    best_style = style
+        
+        return best_style
     
     def explain(self) -> str:
         """Generate detailed explanation of decision."""

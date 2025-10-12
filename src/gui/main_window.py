@@ -137,6 +137,14 @@ class PokerGUI:
                                      font=('Arial', 10))
         self.ai_bet_label.pack()
         
+        self.opponent_read_label = ttk.Label(
+            opponent_frame, 
+            text="",
+            font=('Arial', 9, 'italic'),
+            foreground='blue'
+        )
+        self.opponent_read_label.pack(pady=2)
+
         self.ai_cards_label = ttk.Label(opponent_frame, text="🂠 🂠",
                                        font=('Arial', 20))
         self.ai_cards_label.pack(pady=5)
@@ -480,15 +488,35 @@ class PokerGUI:
     def _showdown(self):
         winner, description = self.game.determine_winner()
         self.game.award_pot(winner)
+
         if isinstance(self.current_ai, HybridAdaptiveAI):
             self.current_ai.chips_history.append(self.ai_player.chips)
             
+            # Update winning/losing streaks
             if winner == self.ai_player:
                 self.current_ai.winning_streak += 1
                 self.current_ai.losing_streak = 0
+                self.current_ai.update_style_performance(won=True)
+                
+                # Check if last action was a bluff that succeeded
+                if hasattr(self.current_ai, 'last_decision_meta'):
+                    meta = self.current_ai.last_decision_meta
+                    if meta.get('action') == 'raise':
+                        # Bluff = raising with weak hand
+                        if meta.get('hand_strength', 1.0) < 0.4:
+                            self.current_ai.update_bluff_tracking(True)
+                
             elif winner == self.human_player:
                 self.current_ai.losing_streak += 1
                 self.current_ai.winning_streak = 0
+                self.current_ai.update_style_performance(won=False)
+                
+                # Check if bluff failed
+                if hasattr(self.current_ai, 'last_decision_meta'):
+                    meta = self.current_ai.last_decision_meta
+                    if meta.get('action') == 'raise':
+                        if meta.get('hand_strength', 1.0) < 0.4:
+                            self.current_ai.update_bluff_tracking(False)
             else:  # Tie
                 pass
         self._log_message(f"\n=== SHOWDOWN ===")
@@ -579,6 +607,12 @@ class PokerGUI:
             )
         elif self.human_player.hole_cards:
             self.hand_strength_label.config(text="")
+
+        if isinstance(self.current_ai, HybridAdaptiveAI):
+            opponent_read = self.current_ai._read_opponent()
+            self.opponent_read_label.config(text=f"🔍 AI reads you as: {opponent_read}")
+        else:
+            self.opponent_read_label.config(text="")
     
     def _enable_action_buttons(self):
         valid_actions = self.game.get_valid_actions(self.human_player)
@@ -637,13 +671,14 @@ class PokerGUI:
         """Display the final AI reasoning after decision is made."""
         self.ai_decision_text.delete(1.0, tk.END)
         
-        # Format the output nicely
+        # Format the output nicely - USE CORRECT AI NAME
         output = f"{reasoning}\n"
         output += f"\n{'='*40}\n"
+        output += f"Algorithm: {self.current_ai.get_algorithm_name()}\n"  # ← FIX: Use actual name
         output += f"Total Time: {elapsed:.3f} seconds\n"
         
         self.ai_decision_text.insert(1.0, output)
-        self.ai_decision_text.see(1.0)  # Scroll to top to see full analysis
+        self.ai_decision_text.see(1.0)
     
     def _log_message(self, message: str):
         self.log_text.insert(tk.END, message + "\n")
