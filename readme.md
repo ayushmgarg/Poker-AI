@@ -10,6 +10,15 @@ A complete implementation of Texas Hold'em poker featuring four distinct AI algo
 
 This project explores how different algorithmic approaches handle decision-making under uncertainty in poker. Each AI uses a fundamentally different strategy, from simple heuristics to game-theoretic search algorithms.
 
+## Screenshots
+
+### Main Interface
+![Gameplay](images/1.png)
+
+### AI Decision Analysis
+![AI Analysis](images/2.png)
+
+
 **What makes this interesting?** Poker combines hidden information, probability, and strategic reasoning—making it harder for AI than games like chess. This project demonstrates how classical algorithms tackle these challenges.
 
 ## Features
