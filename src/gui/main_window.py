@@ -1,6 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import time
+import threading
 from typing import Optional, Dict
 
 from src.game.poker_game import PokerGame, BettingRound
@@ -43,7 +44,8 @@ class PokerGUI:
         
         self.waiting_for_player = False
         self.action_buttons_enabled = False
-        
+        self._ai_generation = 0  # invalidates in-flight AI thinking on game reset
+
         self._create_ui()
         self._initialize_game()
     
@@ -332,94 +334,105 @@ class PokerGUI:
         self.root.after(100, self._update_timer)
     
     def _ai_turn(self):
-        """AI's turn - improved error handling and timeout management."""
+        """AI's turn - runs the decision in a background thread so the GUI stays
+        responsive and progress/analysis update live as the AI thinks."""
         self._log_message("AI is thinking...")
         self._update_display()
-        
-        # Set up progress callback for AI
+
+        # Show an immediate live "thinking" state in the analysis panel
+        if self.show_ai_reasoning:
+            self.ai_decision_text.delete(1.0, tk.END)
+            self.ai_decision_text.insert(1.0, f"Algorithm: {self.current_ai.get_algorithm_name()}\n")
+            self.ai_decision_text.insert(tk.END, "Status: Thinking...\n")
+
+        generation = self._ai_generation
+
+        # Progress updates from the worker thread are marshalled to the main thread
         def progress_callback(message: str):
             self.root.after(0, lambda: self._update_ai_progress(message))
-        
+
         self.current_ai.set_progress_callback(progress_callback)
-        
-        def ai_think():
-            game_state = self.game.get_game_state_for_player(1)
-            action = 'fold'
-            amount = 0
-            elapsed = 0
-            
+
+        # Snapshot the state the AI needs on the main thread before threading out
+        game_state = self.game.get_game_state_for_player(1)
+
+        def worker():
+            result = {}
             start_time = time.time()
             try:
-                decision = self.current_ai.decide(game_state, self.timeout_seconds)
-                elapsed = time.time() - start_time
-                
-                # Check if AI exceeded timeout
-                if elapsed > self.timeout_seconds * 1.1:  # 10% grace period
-                    self._log_message(f"AI timeout ({elapsed:.2f}s > {self.timeout_seconds}s)! Auto-folding...")
-                    action = 'fold'
-                    amount = 0
-                else:
-                    action = decision.get('action', 'fold')
-                    amount = decision.get('amount', 0)
-                    
-                    # Normalize call/check action based on game state
-                    call_amount = self.game.get_call_amount(self.ai_player)
-                    if action == 'call' and call_amount == 0:
-                        action = 'check'
-                        amount = 0
-                    elif action == 'check' and call_amount > 0:
-                        action = 'call'
-                        amount = call_amount
-                    
-                    # Validate action exists
-                    if not action or action not in ['fold', 'check', 'call', 'raise']:
-                        self._log_message(f"AI returned invalid action '{action}'. Auto-folding...")
-                        action = 'fold'
-                        amount = 0
-                    
-                    # ============ PUT THE NEW CODE HERE ============
-                    if self.show_ai_reasoning:
-                        try:
-                            reasoning = self.current_ai.explain()
-                            self._display_ai_reasoning(reasoning, elapsed)
-                        except Exception as explain_error:
-                            self._log_message(f"Could not get AI explanation: {explain_error}")
-                            # Show at least basic info
-                            basic_info = f"Action: {action.upper()}\nTime: {elapsed:.3f}s"
-                            self._display_ai_reasoning(basic_info, elapsed)
-                    # ===============================================
-                            
+                result['decision'] = self.current_ai.decide(game_state, self.timeout_seconds)
             except Exception as e:
-                elapsed = time.time() - start_time
-                self._log_message(f"AI error: {str(e)}. Auto-folding...")
+                result['error'] = e
                 import traceback
-                traceback.print_exc()  # Print full error to console for debugging
+                traceback.print_exc()  # Full error to console for debugging
+            result['elapsed'] = time.time() - start_time
+            # Hand back to the main thread for all game/UI mutation
+            self.root.after(0, lambda: self._finish_ai_turn(result, generation))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_ai_turn(self, result: Dict, generation: int):
+        """Apply the AI's decision on the main thread after the worker finishes."""
+        self.current_ai.set_progress_callback(None)
+
+        # Ignore stale results (e.g. a New Game started while the AI was thinking)
+        if generation != self._ai_generation:
+            return
+
+        elapsed = result.get('elapsed', 0)
+        action = 'fold'
+        amount = 0
+
+        if 'error' in result:
+            self._log_message(f"AI error: {str(result['error'])}. Auto-folding...")
+        elif elapsed > self.timeout_seconds * 1.1:  # 10% grace period
+            self._log_message(f"AI timeout ({elapsed:.2f}s > {self.timeout_seconds}s)! Auto-folding...")
+        else:
+            decision = result.get('decision', {})
+            action = decision.get('action', 'fold')
+            amount = decision.get('amount', 0)
+
+            # Normalize call/check action based on game state
+            call_amount = self.game.get_call_amount(self.ai_player)
+            if action == 'call' and call_amount == 0:
+                action = 'check'
+                amount = 0
+            elif action == 'check' and call_amount > 0:
+                action = 'call'
+                amount = call_amount
+
+            # Validate action exists
+            if not action or action not in ['fold', 'check', 'call', 'raise']:
+                self._log_message(f"AI returned invalid action '{action}'. Auto-folding...")
                 action = 'fold'
                 amount = 0
-            finally:
-                # Always clear progress callback
-                self.current_ai.set_progress_callback(None)
-            
-            # Process the action
-            success, message = self.game.process_action(self.ai_player, action, amount)
-            
-            if success:
-                self._log_message(f"AI: {message} (took {elapsed:.2f}s)")
-            else:
-                # If action failed, force fold
-                self._log_message(f"AI action '{action}' failed: {message}. Force folding...")
-                success, message = self.game.process_action(self.ai_player, 'fold', 0)
-                self._log_message(f"AI: {message}")
-            
-            self._update_display()
-            
-            # Switch to other player and continue
-            self.game.current_player_idx = 1 - self.game.current_player_idx
-            self.root.after(800, self._next_action)
-        
-        # Schedule AI thinking without blocking GUI
-        self.root.after(100, ai_think) 
-        
+
+            if self.show_ai_reasoning:
+                try:
+                    reasoning = self.current_ai.explain()
+                    self._display_ai_reasoning(reasoning, elapsed)
+                except Exception as explain_error:
+                    self._log_message(f"Could not get AI explanation: {explain_error}")
+                    basic_info = f"Action: {action.upper()}\nTime: {elapsed:.3f}s"
+                    self._display_ai_reasoning(basic_info, elapsed)
+
+        # Process the action
+        success, message = self.game.process_action(self.ai_player, action, amount)
+
+        if success:
+            self._log_message(f"AI: {message} (took {elapsed:.2f}s)")
+        else:
+            # If action failed, force fold
+            self._log_message(f"AI action '{action}' failed: {message}. Force folding...")
+            success, message = self.game.process_action(self.ai_player, 'fold', 0)
+            self._log_message(f"AI: {message}")
+
+        self._update_display()
+
+        # Switch to other player and continue
+        self.game.current_player_idx = 1 - self.game.current_player_idx
+        self.root.after(800, self._next_action)
+
     def _call_check_action(self):
         """Handle call/check button - determines correct action based on game state."""
         if not self.waiting_for_player:
@@ -545,14 +558,10 @@ class PokerGUI:
         self._log_message(description)
         self._update_display()
         
-        # Ask user if they want to play again (skip on first hand)
+        # Ask user if they want to play again after every hand
         def ask_play_again():
-            # Skip dialog on first hand, just start next hand
-            if self.is_first_hand:
-                self.is_first_hand = False
-                self._start_new_hand()
-                return
-            
+            self.is_first_hand = False
+
             if self.human_player.chips <= 0:
                 result = messagebox.askyesno("Game Over", 
                     "You're out of chips!\n\nStart a new game?")
@@ -685,6 +694,7 @@ class PokerGUI:
         self.log_text.see(tk.END)
     
     def _new_game(self):
+        self._ai_generation += 1  # invalidate any in-flight AI thinking
         self.human_player.chips = 1000
         self.ai_player.chips = 1000
         self.log_text.delete(1.0, tk.END)
