@@ -91,10 +91,10 @@ class HandEvaluator:
     @staticmethod
     def best_hand(hole_cards: List[Card], community_cards: List[Card]) -> Tuple[HandRank, List[int], List[Card]]:
         all_cards = hole_cards + community_cards
-        
-        if len(all_cards) != 7:
-            raise ValueError(f"Expected 7 cards total, got {len(all_cards)}")
-        
+
+        if len(all_cards) < 5:
+            raise ValueError(f"Expected at least 5 cards total, got {len(all_cards)}")
+
         best_rank = HandRank.HIGH_CARD
         best_tiebreakers = []
         best_cards = []

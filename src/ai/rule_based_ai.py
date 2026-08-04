@@ -75,20 +75,16 @@ class RuleBasedAI(BasePokerAI):
             return self._preflop_strength(hole_cards)
         
         evaluator = HandEvaluator()
-        
+
         if len(community_cards) < 3:
             return self._preflop_strength(hole_cards)
-        
-        all_cards = hole_cards + community_cards
-        
-        while len(all_cards) < 7:
-            all_cards.append(Card(Rank.TWO, list(card.suit for card in hole_cards)[0]))
-        
+
+        # Evaluate the best real hand from whatever cards are available (5-7).
         rank, tiebreakers, best_cards = evaluator.best_hand(
-            hole_cards[:2], 
-            community_cards + all_cards[len(hole_cards) + len(community_cards):]
+            hole_cards[:2],
+            community_cards
         )
-        
+
         strength_map = {
             HandRank.HIGH_CARD: 0.2,
             HandRank.PAIR: 0.35,

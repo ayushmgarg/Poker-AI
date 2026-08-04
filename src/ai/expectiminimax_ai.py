@@ -7,6 +7,7 @@ import time
 from typing import Dict, Any, List, Tuple, Optional
 from src.ai.base_ai import BasePokerAI
 from src.game.card import Card, Rank, Suit
+from src.game.hand_evaluator import HandEvaluator
 
 class ExpectiminimaxAI(BasePokerAI):
     """Expectiminimax AI."""
@@ -33,47 +34,40 @@ class ExpectiminimaxAI(BasePokerAI):
             community_cards,
             self.determinizations
         )
-        
-        actions = ['fold', 'call', 'raise']
+
+        # Fold is only a candidate when there is a bet to face; folding for free
+        # (when a check is available) is always wrong.
+        actions = ['fold', 'call', 'raise'] if call_amount > 0 else ['call', 'raise']
         action_values = {}
-        
+
         for action in actions:
-            if action == 'fold':
-                action_values[action] = -call_amount if call_amount > 0 else 0
-                continue
-            
             total_value = 0
             worlds_evaluated = 0
-            
+
             for i, opponent_cards in enumerate(possible_worlds):
                 # Strict timeout check
                 if time.time() - start_time > timeout_seconds * 0.85:
                     break
-                
-                det_state = self._create_determinized_state(
-                    game_state, 
-                    opponent_cards
+
+                # In this determinized world the opponent's cards are known, so
+                # we can evaluate the actual showdown outcome.
+                win = self._win_value(
+                    player['hole_cards'], opponent_cards, community_cards
                 )
-                
+
                 value = self._expectiminimax(
-                    det_state,
-                    depth=0,
-                    is_maximizing=True,
-                    alpha=float('-inf'),
-                    beta=float('inf'),
-                    action=action,
-                    timeout=timeout_seconds,
-                    start_time=start_time
+                    game_state['pot'], call_amount, min_raise, win,
+                    action, depth=0
                 )
-                
+
                 total_value += value
                 worlds_evaluated += 1
-                
+
                 # Report progress every few determinizations
                 if (i + 1) % 2 == 0 or i == len(possible_worlds) - 1:
                     progress = f"Determinization {i + 1}/{len(possible_worlds)} | Nodes: {self.nodes_explored:,}"
                     self.report_progress(progress)
-            
+
             if worlds_evaluated > 0:
                 action_values[action] = total_value / worlds_evaluated
             else:
@@ -123,69 +117,60 @@ class ExpectiminimaxAI(BasePokerAI):
         
         return possible_hands
     
-    def _create_determinized_state(self, game_state: Dict,
-                                    opponent_cards: List[Card]) -> Dict:
-        det_state = game_state.copy()
-        det_state['opponent_cards'] = opponent_cards
-        return det_state
-    
-    def _expectiminimax(self, state: Dict, depth: int,
-                       is_maximizing: bool, alpha: float, beta: float,
-                       action: str, timeout: float, start_time: float) -> float:
+    def _win_value(self, my_cards: List[Card], opponent_cards: List[Card],
+                   community_cards: List[Card]) -> float:
+        """Showdown outcome (1 win / 0.5 tie / 0 loss) for a determinized world.
+
+        The board is completed with random cards when it is not yet the river;
+        averaging over determinizations smooths the variance out.
+        """
+        evaluator = HandEvaluator()
+        board = list(community_cards)
+
+        if len(board) < 5:
+            known = set(list(my_cards) + list(opponent_cards) + board)
+            deck = [Card(rank, suit) for rank in Rank for suit in Suit
+                    if Card(rank, suit) not in known]
+            random.shuffle(deck)
+            board = board + deck[:5 - len(board)]
+
+        my_rank, my_tie, _ = evaluator.best_hand(list(my_cards), board)
+        opp_rank, opp_tie, _ = evaluator.best_hand(list(opponent_cards), board)
+        result = evaluator.compare_hands(my_rank, my_tie, opp_rank, opp_tie)
+
+        return 1.0 if result > 0 else (0.5 if result == 0 else 0.0)
+
+    def _expectiminimax(self, pot: int, call_amount: int, min_raise: int,
+                        win: float, action: str, depth: int = 0) -> float:
+        """Card-aware expected chip value of taking ``action`` in this world.
+
+        MAX (us) already happens in ``decide`` across the candidate actions and
+        the expectation is taken over determinized worlds; a raise expands one
+        opponent MIN node (fold or call).
+        """
         self.nodes_explored += 1
-        
-        if time.time() - start_time > timeout * 0.9:
-            return self._evaluate_state(state, action)
-        
-        if depth >= self.max_depth:
-            return self._evaluate_state(state, action)
-        
-        if is_maximizing:
-            max_value = float('-inf')
-            
-            for next_action in ['call', 'raise']:
-                value = self._expectiminimax(
-                    state, depth + 1, False,
-                    alpha, beta, next_action,
-                    timeout, start_time
-                )
-                max_value = max(max_value, value)
-                alpha = max(alpha, value)
-                
-                if beta <= alpha:
-                    break
-            
-            return max_value
-        else:
-            min_value = float('inf')
-            
-            for next_action in ['fold', 'call', 'raise']:
-                value = self._expectiminimax(
-                    state, depth + 1, True,
-                    alpha, beta, next_action,
-                    timeout, start_time
-                )
-                min_value = min(min_value, value)
-                beta = min(beta, value)
-                
-                if beta <= alpha:
-                    break
-            
-            return min_value
-    
-    def _evaluate_state(self, state: Dict, action: str) -> float:
-        player = state['player']
-        pot = state['pot']
-        call_amount = state['call_amount']
-        
+
         if action == 'fold':
-            return -call_amount
-        elif action == 'call':
-            return pot * 0.5 - call_amount
-        elif action == 'raise':
-            return pot * 0.6 - call_amount * 1.5
-        
-        return 0.0
+            # Forfeit the hand; further expectation is zero (pot is already sunk).
+            return 0.0
+
+        if action == 'call':
+            if call_amount == 0:
+                return win * pot
+            return win * (pot + call_amount) - (1 - win) * call_amount
+
+        # action == 'raise'
+        extra = call_amount + min_raise
+        new_pot = pot + call_amount + extra
+
+        if depth >= self.max_depth:
+            return win * new_pot - (1 - win) * extra
+
+        # Opponent MIN node: fold (we take the current pot) or call (showdown).
+        self.nodes_explored += 1
+        opp_folds_value = pot + call_amount
+        opp_calls_value = win * new_pot - (1 - win) * extra
+        return min(opp_folds_value, opp_calls_value)
     
     def explain(self) -> str:
         meta = self.last_decision_meta

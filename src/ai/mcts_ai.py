@@ -7,7 +7,8 @@ import time
 import math
 from typing import Dict, Any, List, Optional
 from src.ai.base_ai import BasePokerAI
-from src.game.card import Card
+from src.game.card import Card, Rank, Suit
+from src.game.hand_evaluator import HandEvaluator
 
 class MCTSNode:
     """Node in the MCTS tree."""
@@ -61,54 +62,67 @@ class MCTSAI(BasePokerAI):
     
     def decide(self, game_state: Dict, timeout_seconds: float = 10.0) -> Dict[str, Any]:
         start_time = time.time()
-        
+
         player = game_state['player']
         call_amount = game_state['call_amount']
         min_raise = game_state['min_raise']
-        
-        action_scores = {'fold': 0, 'call': 0, 'raise': 0}
+        pot = game_state['pot']
+        community_cards = game_state['community_cards']
+
+        # Card-aware inputs, computed once and fed into the rollouts
+        win_prob = self._estimate_win_probability(player['hole_cards'], community_cards)
+        pot_odds = call_amount / (pot + call_amount) if call_amount > 0 else 0.0
+
+        action_scores = {'fold': 0.0, 'call': 0.0, 'raise': 0.0}
         total_iterations = 0
-        
+        last_root_visits = 0
+
         for det_idx in range(self.determinizations):
             if time.time() - start_time > timeout_seconds * 0.9:
                 break
-            
+
             root = MCTSNode()
+            # Only allow folding at the root when there is actually a bet to face
+            # (folding when a free check is available is always wrong).
+            root.untried_actions = ['fold', 'call', 'raise'] if call_amount > 0 else ['call', 'raise']
             iters_for_this_det = min(
                 self.iterations,
                 int((timeout_seconds - (time.time() - start_time)) * 100)
             )
-            
+
             for iter_num in range(iters_for_this_det):
                 if time.time() - start_time > timeout_seconds * 0.85:
                     break
-                
+
                 node = self._select_and_expand(root, game_state)
-                reward = self._simulate(node, game_state)
+                reward = self._simulate(node, win_prob, pot_odds)
                 self._backpropagate(node, reward)
-                
+
                 total_iterations += 1
 
                 # Report progress every 100 iterations
                 if total_iterations % 100 == 0:
                     progress = f"MCTS Iterations: {total_iterations} | Root visits: {root.visits}"
                     self.report_progress(progress)
-            
+
             if root.children:
-                best_child = root.most_visited_child()
-                action_scores[best_child.action] += best_child.value / max(best_child.visits, 1)
-        
+                last_root_visits = root.visits
+                # Accumulate every root action's average value so the final
+                # comparison reflects all options, not just the most-visited one.
+                for child in root.children:
+                    action_scores[child.action] += child.value / max(child.visits, 1)
+
         best_action = max(action_scores.items(), key=lambda x: x[1])[0]
-        
+
         if best_action == 'raise':
             amount = min_raise
         elif best_action == 'call':
             amount = call_amount
         else:
             amount = 0
-        
+
         elapsed = time.time() - start_time
-        
+
         # IMPORTANT: Always set last_decision_meta BEFORE returning
         self.last_decision_meta = {
             'action': best_action,
@@ -116,15 +130,40 @@ class MCTSAI(BasePokerAI):
             'determinizations': self.determinizations,
             'time_elapsed': elapsed,
             'action_scores': action_scores,
-            'total_visits': root.visits if root.children else 0
+            'total_visits': last_root_visits
         }
-        
+
         return {
             'action': best_action,
             'amount': amount,
             'meta': {},
             'reasoning': f'MCTS chose {best_action} after {total_iterations} iterations (score: {action_scores[best_action]:.3f})'
         }
+
+    def _estimate_win_probability(self, hole_cards: List[Card],
+                                  community_cards: List[Card]) -> float:
+        """Quick Monte Carlo estimate of win probability vs a random hand."""
+        evaluator = HandEvaluator()
+        known = set(list(hole_cards) + list(community_cards))
+        deck = [Card(rank, suit) for rank in Rank for suit in Suit
+                if Card(rank, suit) not in known]
+
+        cards_needed = 5 - len(community_cards)
+        simulations = 120
+        score = 0.0
+
+        for _ in range(simulations):
+            random.shuffle(deck)
+            board = list(community_cards) + deck[:cards_needed]
+            opponent = deck[cards_needed:cards_needed + 2]
+
+            my_rank, my_tie, _ = evaluator.best_hand(list(hole_cards), board)
+            opp_rank, opp_tie, _ = evaluator.best_hand(opponent, board)
+            result = evaluator.compare_hands(my_rank, my_tie, opp_rank, opp_tie)
+
+            score += 1.0 if result > 0 else (0.5 if result == 0 else 0.0)
+
+        return score / simulations
     
     def _select_and_expand(self, node: MCTSNode, game_state: Dict) -> MCTSNode:
         while True:
@@ -139,23 +178,26 @@ class MCTSAI(BasePokerAI):
             else:
                 return node
     
-    def _simulate(self, node: MCTSNode, game_state: Dict) -> float:
+    def _simulate(self, node: MCTSNode, win_prob: float, pot_odds: float) -> float:
         actions = []
         current = node
         while current.parent is not None:
             actions.insert(0, current.action)
             current = current.parent
-        
+
+        # Folding forfeits the hand: neutral baseline (we lose nothing further).
         if 'fold' in actions:
-            return 0.0
-        
-        reward = 0.5
-        
+            return 0.5
+
+        # Reward is driven by the actual hand: positive edge (win_prob over the
+        # equity the pot demands) pushes the value above the fold baseline.
+        # Scaled so the raise bonus below stays meaningful before clamping.
+        reward = 0.5 + 0.5 * (win_prob - pot_odds)
+
+        # Raising is rewarded with strong hands and penalised with weak ones.
         if 'raise' in actions:
-            reward += 0.2
-        
-        reward += random.uniform(-0.1, 0.1)
-        
+            reward += (win_prob - 0.5) * 0.3
+
         return max(0.0, min(1.0, reward))
     
     def _backpropagate(self, node: MCTSNode, reward: float) -> None:
